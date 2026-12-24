@@ -1509,3 +1509,46 @@ body[data-theme="light"] .draw-toolbar-center {
   cursor: pointer;
 }
 .eyedrop-chip__mode:hover { background: #f3f2f0; color: #1c1917; }
+
+/* review mock: internal top-dark bottom-light gradient inside small icons */
+#btn-undo svg path, #btn-redo svg path, .top-btn__icon--fill path { fill: url(#pcIconGrad); }
+.top-clear__icon { stroke: url(#pcIconGrad); }
+.stroke-size-btn svg path { stroke: url(#pcIconGradS); }
+
+/* alignment trials are separate */
+
+
+/* review mock: Copy / Download labels get the same light top-dark to bottom-light gradient as the icons */
+.top-btn__label {
+  background-image: linear-gradient(180deg, #e6e4e0 0%, #ffffff 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+}
+
+/* review mock: chosen texture, 0.5px lines, pitch 3px, on top bar and dock */
+.topbar {
+  background-color: #161616;
+  background-image: repeating-linear-gradient(180deg, rgba(255,255,255,0.012) 0 0.5px, rgba(0,0,0,0) 0.5px 1.5px, rgba(0,0,0,0.04) 1.5px 2px, rgba(0,0,0,0) 2px 3px);
+}
+.draw-toolbar-center {
+  background-image:
+    repeating-linear-gradient(180deg, rgba(255,255,255,0.012) 0 0.5px, rgba(0,0,0,0) 0.5px 1.5px, rgba(0,0,0,0.04) 1.5px 2px, rgba(0,0,0,0) 2px 3px),
+    linear-gradient(180deg, #28282c 0%, #1c1c20 42%, #101014 100%);
+}
+
+/* review mock: stop accidental selection highlight on button labels and tool images */
+body {
+  -webkit-user-select: none;
+  user-select: none;
+}
+input, textarea, .on-canvas-text, .cp-hex {
+  -webkit-user-select: text;
+  user-select: text;
+}
+img, svg {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
