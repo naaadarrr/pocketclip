@@ -4,7 +4,7 @@
  */
 (() => {
   const base = document.getElementById("canvas");
-  const baseCtx = base.getContext("2d");
+  let baseW = 0, baseH = 0;
   const canvas = document.getElementById("draw");
   const ctx = canvas.getContext("2d");
   const colorInput = document.getElementById("color");
@@ -54,8 +54,8 @@
 
 
   function syncCanvasDisplay(cssW, cssH) {
-    const bw = base.width;
-    const bh = base.height;
+    const bw = baseW;
+    const bh = baseH;
     if (cssW && cssH) {
       baseCssW = cssW;
       baseCssH = cssH;
@@ -144,9 +144,9 @@
   }
 
   function matchDrawSize() {
-    if (canvas.width !== base.width || canvas.height !== base.height) {
-      canvas.width = base.width;
-      canvas.height = base.height;
+    if (canvas.width !== baseW || canvas.height !== baseH) {
+      canvas.width = baseW;
+      canvas.height = baseH;
     }
   }
 
@@ -170,9 +170,14 @@
     syncClearBtn();
   }
 
+  // Perf prototype: undo snapshots are canvas copies (cheap) instead of synchronous PNG encodes.
   function snapshotDraw() {
     try {
-      return canvas.toDataURL("image/png");
+      const c = document.createElement("canvas");
+      c.width = canvas.width;
+      c.height = canvas.height;
+      c.getContext("2d").drawImage(canvas, 0, 0);
+      return c;
     } catch (_) {
       return null;
     }
@@ -180,6 +185,15 @@
 
   function loadDrawUrl(url) {
     return new Promise((resolve) => {
+      if (url && typeof url !== "string") {
+        matchDrawSize();
+        ctx.save();
+        ctx.globalCompositeOperation = "copy";
+        ctx.drawImage(url, 0, 0);
+        ctx.restore();
+        resolve();
+        return;
+      }
       const img = new Image();
       img.onload = () => {
         matchDrawSize();
@@ -282,14 +296,17 @@
 
   function setImage(dataUrl, meta) {
     return new Promise((resolve, reject) => {
-      const img = new Image();
-      img.onload = () => {
-        base.width = img.width;
-        base.height = img.height;
-        baseCtx.drawImage(img, 0, 0);
-        canvas.width = img.width;
-        canvas.height = img.height;
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
+      base.onload = () => {
+        const iw = base.naturalWidth;
+        const ih = base.naturalHeight;
+        baseW = iw;
+        baseH = ih;
+        if (canvas.width !== iw || canvas.height !== ih) {
+          canvas.width = iw;
+          canvas.height = ih;
+        } else {
+          ctx.clearRect(0, 0, iw, ih);
+        }
         undoStack = [];
         redoStack = [];
         syncHistoryBtns();
@@ -297,10 +314,10 @@
         let cssW = meta.cssWidth || 0;
         let cssH = meta.cssHeight || 0;
         if (!cssW || !cssH) {
-          cssW = Math.round(img.width / captureDpr);
-          cssH = Math.round(img.height / captureDpr);
+          cssW = Math.round(iw / captureDpr);
+          cssH = Math.round(ih / captureDpr);
         }
-        const bmpAspect = img.width / img.height;
+        const bmpAspect = iw / ih;
         const cssAspect = cssW / cssH;
         if (Math.abs(bmpAspect - cssAspect) > 0.02) {
           cssH = Math.round(cssW / bmpAspect);
@@ -308,11 +325,11 @@
         userZoom = 1;
         syncCanvasDisplay(cssW, cssH);
         // Theme sample is cheap but still off the critical paint path
-        requestAnimationFrame(() => autoThemeFromImage(img));
+        requestAnimationFrame(() => autoThemeFromImage(base));
         resolve();
       };
-      img.onerror = () => reject(new Error("Failed to load image"));
-      img.src = dataUrl;
+      base.onerror = () => reject(new Error("Failed to load image"));
+      base.src = dataUrl;
     });
   }
 
@@ -369,9 +386,17 @@
     ctx.restore();
   }
 
+  function restoreStrokeBaseline() {
+    if (!strokeBaseline) return;
+    ctx.save();
+    ctx.globalCompositeOperation = "copy";
+    ctx.drawImage(strokeBaseline, 0, 0);
+    ctx.restore();
+  }
+
   function redrawCurrentStroke() {
     if (!strokeBaseline) return;
-    ctx.putImageData(strokeBaseline, 0, 0);
+    restoreStrokeBaseline();
     if (tool === "eraser") {
       fillFreehand(strokePoints, "#000", "destination-out");
     } else if (tool === "arrow" && start && strokePoints.length) {
@@ -448,7 +473,7 @@
 
   /** Capture-CSS px → on-screen px (scales with fit × userZoom). */
   function textScreenScale() {
-    const baseW = baseCssW || (base.width / (captureDpr || window.devicePixelRatio || 1)) || 1;
+    const baseW = baseCssW || (baseW / (captureDpr || window.devicePixelRatio || 1)) || 1;
     const screenW = cssDisplayW || baseW;
     return screenW / baseW;
   }
@@ -458,8 +483,8 @@
   }
 
   function captureTextToBitmap(cssSize) {
-    const baseW = baseCssW || (base.width / (captureDpr || window.devicePixelRatio || 1)) || 1;
-    return (Number(cssSize) || 14) * (base.width / baseW);
+    const baseW = baseCssW || (baseW / (captureDpr || window.devicePixelRatio || 1)) || 1;
+    return (Number(cssSize) || 14) * (baseW / baseW);
   }
 
   function screenTextToCapture(screenPx) {
@@ -977,12 +1002,12 @@
     }
   }
   function sampleAt(canvasX, canvasY) {
-    if (!sampleCtx || !base.width || !base.height) return null;
+    if (!sampleCtx || !baseW || !baseH) return null;
     const x = Math.round(canvasX);
     const y = Math.round(canvasY);
-    if (x < 0 || y < 0 || x >= base.width || y >= base.height) return null;
-    const sx = Math.max(0, Math.min(base.width - 3, x - 1));
-    const sy = Math.max(0, Math.min(base.height - 3, y - 1));
+    if (x < 0 || y < 0 || x >= baseW || y >= baseH) return null;
+    const sx = Math.max(0, Math.min(baseW - 3, x - 1));
+    const sy = Math.max(0, Math.min(baseH - 3, y - 1));
     try {
       sampleCtx.clearRect(0, 0, 3, 3);
       sampleCtx.drawImage(base, sx, sy, 3, 3, 0, 0, 3, 3);
@@ -1163,8 +1188,8 @@
   function exportMergedBlob(type) {
     return new Promise((resolve) => {
       const out = document.createElement("canvas");
-      out.width = base.width;
-      out.height = base.height;
+      out.width = baseW;
+      out.height = baseH;
       const octx = out.getContext("2d");
       octx.drawImage(base, 0, 0);
       octx.drawImage(canvas, 0, 0);
@@ -1198,7 +1223,11 @@
     pushHistory();
     strokePoints = [{ x: p.x, y: p.y, pressure: e.pressure > 0 ? e.pressure : 0.5 }];
     try {
-      strokeBaseline = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const b = document.createElement("canvas");
+      b.width = canvas.width;
+      b.height = canvas.height;
+      b.getContext("2d").drawImage(canvas, 0, 0);
+      strokeBaseline = b;
     } catch (_) {
       strokeBaseline = null;
     }
@@ -1248,7 +1277,7 @@
       const end = strokePoints[strokePoints.length - 1];
       if (Math.hypot(end.x - start.x, end.y - start.y) < 4 && strokeBaseline) {
         // too short — restore, no mark
-        ctx.putImageData(strokeBaseline, 0, 0);
+        restoreStrokeBaseline();
       }
     }
     start = null;
@@ -1829,16 +1858,16 @@
   function showBootError(msg) {
     setCapturing(false);
     toast(msg || "Capture failed", "err");
-    baseCtx.fillStyle = "#1e293b";
-    base.width = 640;
-    base.height = 360;
-    baseCtx.fillRect(0, 0, base.width, base.height);
+    baseW = 640;
+    baseH = 360;
     canvas.width = 640;
     canvas.height = 360;
     syncCanvasDisplay(640, 360);
-    baseCtx.fillStyle = "#94a3b8";
-    baseCtx.font = "16px sans-serif";
-    baseCtx.fillText(msg || "No screenshot", 40, 80);
+    ctx.fillStyle = "#1e293b";
+    ctx.fillRect(0, 0, 640, 360);
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "16px sans-serif";
+    ctx.fillText(msg || "No screenshot", 40, 80);
     revealStage();
   }
 

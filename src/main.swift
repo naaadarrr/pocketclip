@@ -1,3 +1,4 @@
+var pcPerfSignalSource: DispatchSourceSignal?
 import AppKit
 import WebKit
 import AVFoundation
@@ -66,7 +67,9 @@ func captureScreenSCK() async throws -> URL {
     guard let display = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first else {
         throw NSError(domain: "Pocketclip", code: 1, userInfo: [NSLocalizedDescriptionKey: "no display"])
     }
-    let filter = SCContentFilter(display: display, excludingWindows: [])
+    let myPid = ProcessInfo.processInfo.processIdentifier
+    let ownWindows = content.windows.filter { $0.owningApplication?.processID == myPid }
+    let filter = SCContentFilter(display: display, excludingWindows: ownWindows)
     let config = SCStreamConfiguration()
     // SCDisplay width/height can be points on some OS builds; force pixel size via backingScaleFactor.
     let scale = scr.backingScaleFactor
@@ -79,13 +82,8 @@ func captureScreenSCK() async throws -> URL {
     NSLog("PC sck target %dx%d scale=%.1f display=%dx%d", pw, ph, scale, display.width, display.height)
     let cg = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("pc-\(UUID().uuidString).png")
-    guard let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) else {
-        throw NSError(domain: "Pocketclip", code: 2, userInfo: [NSLocalizedDescriptionKey: "png dest"])
-    }
     let dpi = 72.0 * Double(scr.backingScaleFactor)
-    let props: [CFString: Any] = [kCGImagePropertyDPIWidth: dpi, kCGImagePropertyDPIHeight: dpi]
-    CGImageDestinationAddImage(dest, cg, props as CFDictionary)
-    guard CGImageDestinationFinalize(dest) else {
+    guard writeScreenshotPNG(cg, to: url, dpi: dpi).ok else {
         throw NSError(domain: "Pocketclip", code: 3, userInfo: [NSLocalizedDescriptionKey: "png write"])
     }
     return url
@@ -567,9 +565,9 @@ enum History {
     static let limit = 100
     static let changed = Notification.Name("PCHistoryChanged")
     static func annotated(_ u: URL) -> URL { u.deletingPathExtension().appendingPathExtension("annotated.png") }
-    @discardableResult static func save(_ src: URL) -> URL {
+    @discardableResult static func save(_ src: URL, prune doPrune: Bool = true) -> URL {
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd_HH-mm-ss-SSS"
-        let d = dir.appendingPathComponent("\(f.string(from: Date())).png"); try? FileManager.default.copyItem(at: src, to: d); prune(); return d
+        let d = dir.appendingPathComponent("\(f.string(from: Date())).png"); try? FileManager.default.copyItem(at: src, to: d); if doPrune { prune() }; return d
     }
     static func items() -> [(url: URL, date: Date)] {
         let fm = FileManager.default
@@ -933,6 +931,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu.addItem(withTitle: L("menu.quit"), action: #selector(NSApp.terminate(_:)), keyEquivalent: "q")
         item.menu = menu
         registerHotkeys()
+        if ProcessInfo.processInfo.environment["PC_PERF_SIGNAL"] != nil {
+            signal(SIGUSR1, SIG_IGN)
+            let src = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
+            src.setEventHandler { [weak self] in self?.region() }
+            src.resume()
+            pcPerfSignalSource = src
+        }
         if !CommandLine.arguments.contains("--dump-strings") { UpdateChecker.shared.start() }
         NotificationCenter.default.addObserver(forName: History.changed, object: nil, queue: .main) { [weak self] _ in
             let has = !History.items().isEmpty; self?.editor?.web.evaluateJavaScript("window.pcSetHistory && pcSetHistory(\(has))") }
@@ -987,7 +992,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func add(_ m: NSMenu, _ t: String, _ k: String, _ s: Selector, _ mods: NSEvent.ModifierFlags = [.option, .shift]) { let it = m.addItem(withTitle: t, action: s, keyEquivalent: k); it.keyEquivalentModifierMask = mods; it.target = self }
     func go(_ m: Mode) {
         T0 = CACurrentMediaTime(); tlog("hotkey")
-        if !CGPreflightScreenCaptureAccess() {
+        if ProcessInfo.processInfo.environment["PC_PERF_SKIP_PREFLIGHT"] == nil && !CGPreflightScreenCaptureAccess() {
             let asked = UserDefaults.standard.bool(forKey: "askedSC")
             if !asked { UserDefaults.standard.set(true, forKey: "askedSC"); CGRequestScreenCaptureAccess() }
             let a = NSAlert(); a.messageText = L("perm.title")
@@ -997,7 +1002,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if a.runModal() == .alertFirstButtonReturn { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!) }
             return
         }
-        capture(m) { if let u = $0 { tlog("capture done"); sfx("capture"); let h = History.save(u); NotificationCenter.default.post(name: History.changed, object: nil); _ = self.show(u, hist: h) } } }
+        capture(m) { if let u = $0 { tlog("capture done"); let h = History.save(u, prune: false); _ = self.show(u, hist: h)
+            // Perf opt: sound, history prune, and history-changed notice run after the editor is shown.
+            let shownAt = CACurrentMediaTime()
+            DispatchQueue.global(qos: .userInitiated).async { let q = CACurrentMediaTime(); sfx("capture"); History.prune(); NotificationCenter.default.post(name: History.changed, object: nil); tlog(String(format: "diag deferred sfx+prune+notify %.0f (queued %.0f)", (CACurrentMediaTime()-q)*1000, (q-shownAt)*1000)) } } } }
     // Menu route: reuse a visible editor (switch it to history mode) or open one on the newest capture in history mode.
     @discardableResult @objc func showHistory() -> Editor? {
         if let e = editor, e.panel.isVisible {

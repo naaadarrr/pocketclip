@@ -59,7 +59,9 @@ private func windowUnderCursor(appKitPoint: NSPoint) -> (pid: pid_t, windowID: C
 
 @available(macOS 14.0, *)
 func captureRectSCK(_ appKitRect: NSRect) async throws -> URL {
+    let t0 = CACurrentMediaTime()
     let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+    let t1 = CACurrentMediaTime()
     let center = NSPoint(x: appKitRect.midX, y: appKitRect.midY)
     let scr = NSScreen.screens.first { NSMouseInRect(center, $0.frame, false) }
         ?? NSScreen.main
@@ -69,7 +71,9 @@ func captureRectSCK(_ appKitRect: NSRect) async throws -> URL {
     guard let display = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first else {
         throw NSError(domain: "Pocketclip", code: 11, userInfo: [NSLocalizedDescriptionKey: "no display"])
     }
-    let filter = SCContentFilter(display: display, excludingWindows: [])
+    let myPid = ProcessInfo.processInfo.processIdentifier
+    let ownWindows = content.windows.filter { $0.owningApplication?.processID == myPid }
+    let filter = SCContentFilter(display: display, excludingWindows: ownWindows)
     let config = SCStreamConfiguration()
     let scale = scr.backingScaleFactor
     let pw = max(display.width, Int((scr.frame.width * scale).rounded()))
@@ -79,6 +83,7 @@ func captureRectSCK(_ appKitRect: NSRect) async throws -> URL {
     config.showsCursor = false
     config.colorSpaceName = CGColorSpace.sRGB
     let full = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+    let t2 = CACurrentMediaTime()
 
     let localX = (appKitRect.minX - scr.frame.minX) * scale
     let localY = (scr.frame.maxY - appKitRect.maxY) * scale
@@ -94,15 +99,15 @@ func captureRectSCK(_ appKitRect: NSRect) async throws -> URL {
         throw NSError(domain: "Pocketclip", code: 12, userInfo: [NSLocalizedDescriptionKey: "crop failed"])
     }
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("pc-\(UUID().uuidString).png")
-    guard let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) else {
-        throw NSError(domain: "Pocketclip", code: 13, userInfo: [NSLocalizedDescriptionKey: "png dest"])
-    }
     let dpi = 72.0 * Double(scale)
-    let props: [CFString: Any] = [kCGImagePropertyDPIWidth: dpi, kCGImagePropertyDPIHeight: dpi]
-    CGImageDestinationAddImage(dest, clipped, props as CFDictionary)
-    guard CGImageDestinationFinalize(dest) else {
+    let wr = writeScreenshotPNG(clipped, to: url, dpi: dpi)
+    guard wr.ok else {
         throw NSError(domain: "Pocketclip", code: 14, userInfo: [NSLocalizedDescriptionKey: "png write"])
     }
+    let t3 = CACurrentMediaTime()
+    tlog(String(format: "diag sck content %.0f cap %.0f png %.0f (%dx%d fast=%d excl=%d)",
+                (t1 - t0) * 1000, (t2 - t1) * 1000, (t3 - t2) * 1000,
+                clipped.width, clipped.height, wr.fast ? 1 : 0, ownWindows.count))
     return url
 }
 
@@ -1025,9 +1030,15 @@ final class RegionPicker {
         let callback = done
         done = nil
         tearDownOverlay()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+        if #available(macOS 14.0, *) {
             capturePickedRect(appKitRect) { url in
                 callback?(url)
+            }
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                capturePickedRect(appKitRect) { url in
+                    callback?(url)
+                }
             }
         }
     }
